@@ -31,6 +31,7 @@ _TS = sa.DateTime(timezone=True)
 
 
 def upgrade() -> None:
+    _drop_stray_users_table()
     op.create_table(
         "users",
         sa.Column("id", _ID, autoincrement=True, nullable=False),
@@ -82,6 +83,22 @@ def upgrade() -> None:
             "fk_holdings_user_id_users", "users", ["user_id"], ["id"], ondelete="CASCADE"
         )
         batch.create_index("ix_holdings_user_id", ["user_id"])
+
+
+def _drop_stray_users_table() -> None:
+    """Older CLI commands created any missing table from the live models at
+    startup, so a machine running the new code against a database still at 0009
+    can have made an empty ``users`` table before this revision ran. Drop it so
+    the table is created here as specified. One with accounts in it is not ours
+    to drop: stop and say so."""
+    bind = op.get_bind()
+    if not sa.inspect(bind).has_table("users"):
+        return
+    if bind.execute(sa.text("SELECT COUNT(*) FROM users")).scalar():
+        raise RuntimeError(
+            "a 'users' table with rows already exists; revision 0010_users would replace it"
+        )
+    op.drop_table("users")
 
 
 def downgrade() -> None:

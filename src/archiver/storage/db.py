@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import event
+from sqlalchemy import event, inspect
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -92,6 +92,20 @@ class Database:
     async def create_all(self) -> None:
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+
+    async def ensure_dev_schema(self) -> None:
+        """Create missing tables, but only on a database Alembic does not manage.
+
+        A dev convenience for a fresh local SQLite file. On a migrated database
+        (one with an ``alembic_version`` table) it does nothing: creating tables
+        from the live models there would get ahead of the migrations, e.g. a new
+        table appearing before its revision runs, which then fails on "already
+        exists". Production schema changes go through ``alembic upgrade head``.
+        """
+        async with self.engine.begin() as conn:
+            managed = await conn.run_sync(lambda sync: inspect(sync).has_table("alembic_version"))
+            if not managed:
+                await conn.run_sync(Base.metadata.create_all)
 
     async def drop_all(self) -> None:
         async with self.engine.begin() as conn:

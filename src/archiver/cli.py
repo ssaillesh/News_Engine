@@ -117,7 +117,7 @@ def ingest_federal_register_cmd(
     async def _run() -> int:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             return await ingest_federal_register(
                 database,
                 settings=settings,
@@ -147,7 +147,7 @@ def ingest_white_house_cmd() -> None:
     async def _run() -> int:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             return await ingest_white_house(database, settings=settings)
         finally:
             await database.dispose()
@@ -183,7 +183,7 @@ def ingest_presidential_documents_cmd(
     async def _run() -> int:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             return await ingest_presidential_documents(
                 database, settings=settings, since=start, max_pages=max_pages
             )
@@ -221,7 +221,7 @@ def ingest_news_cmd(
     async def _run() -> int:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             return await ingest_news(database, settings=settings, query=query, keywords=keywords)
         finally:
             await database.dispose()
@@ -263,7 +263,7 @@ def ingest_publishers_cmd(
     async def _run() -> int:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             return await ingest_publishers(
                 database,
                 settings=settings,
@@ -315,7 +315,7 @@ def summarize(
     async def _run() -> SummaryReport:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             return await summarize_statuses(
                 database,
                 sources=sources,
@@ -372,7 +372,7 @@ def score_sentiment_cmd(
     async def _run() -> ScoreReport:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             return await score_statuses(
                 database,
                 sources=sources,
@@ -426,7 +426,7 @@ def detect_stocks_cmd(
     async def _run() -> MentionReport:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             return await detect_mentions(database, sources=sources)
         finally:
             await database.dispose()
@@ -557,7 +557,7 @@ def classify_cmd(
     async def _run() -> ClassifyReport:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             return await classify_statuses(
                 database, sources=sources, limit=limit, reclassify=reclassify
             )
@@ -605,7 +605,7 @@ def refresh_market_cmd(
     async def _run() -> int:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             return await refresh_market(database, settings=settings, horizon_days=horizon_days)
         finally:
             await database.dispose()
@@ -709,7 +709,7 @@ def watch_cmd(
     async def _run() -> None:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             async with database.session() as session, session.begin():
                 user_id = None
                 if email:
@@ -768,7 +768,7 @@ def hub_refresh_cmd(
     async def _run() -> HubReport:
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             async with (
                 FinnhubClient.from_settings(settings) as finnhub,
                 YahooChartClient.from_settings(settings) as yahoo,
@@ -816,7 +816,7 @@ def universe_sync_cmd() -> None:
     async def _run():  # type: ignore[no-untyped-def]
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             async with FinnhubClient.from_settings(settings) as finnhub:
                 return await sync_universe(database, finnhub)
         finally:
@@ -853,7 +853,7 @@ def universe_prices_cmd(
     async def _run():  # type: ignore[no-untyped-def]
         database = Database(settings.database_url)
         try:
-            await database.create_all()  # dev convenience; production uses `alembic upgrade head`
+            await database.ensure_dev_schema()
             filled = None
             if backfill:
                 async with YahooChartClient.from_settings(settings) as yahoo:
