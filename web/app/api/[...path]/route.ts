@@ -43,6 +43,18 @@ async function forward(req: NextRequest, ctx: RouteContext<"/api/[...path]">) {
       body: hasBody ? await req.text() : undefined,
       cache: "no-store",
     });
+    if (upstream.status === 401 && userId !== null) {
+      // The session is validly signed but its account is gone (deleted by an
+      // admin): drop the cookie and answer as for any expired session, which
+      // sends the browser back to the sign-in page (lib/api.ts).
+      const detail = ((await upstream.json().catch(() => null)) as { detail?: unknown } | null)?.detail;
+      if (detail === "account not found") {
+        const res = Response.json({ detail: "Sign in required." }, { status: 401 });
+        res.headers.append("set-cookie", `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
+        return res;
+      }
+      return Response.json({ detail }, { status: 401 });
+    }
     return new Response(upstream.body, {
       status: upstream.status,
       headers: { "content-type": upstream.headers.get("content-type") ?? "application/json" },

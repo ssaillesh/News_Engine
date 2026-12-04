@@ -386,6 +386,7 @@ function Header({ path, signOut }: { path: string | null; signOut: boolean }) {
         </Link>
         {login ? <span style={{ flex: 1 }} /> : <Command path={path} inputRef={cmd} />}
         <Clock path={path} />
+        {signOut && !login ? <AdminLink path={path} /> : null}
         {signOut && !login ? (
           <form method="post" action="/auth/logout" className="cell" style={{ padding: "0 8px" }}>
             <button type="submit" className="btn">
@@ -399,6 +400,20 @@ function Header({ path, signOut }: { path: string | null; signOut: boolean }) {
       </header>
       {path !== null && !login ? <Nav path={path} signOut={signOut} /> : null}
     </>
+  );
+}
+
+/** Shown only to admins; the API enforces it either way (see /api/admin). */
+function AdminLink({ path }: { path: string | null }) {
+  const me = useApi<{ is_admin: boolean }>("/api/account", { refreshInterval: 0, shouldRetryOnError: false });
+  if (!me.data?.is_admin) return null;
+  const on = path?.startsWith("/admin");
+  return (
+    <span className="cell" style={{ padding: "0 8px" }}>
+      <Link href="/admin" className={on ? "btn on" : "btn"} aria-current={on ? "page" : undefined}>
+        ADMIN
+      </Link>
+    </span>
   );
 }
 

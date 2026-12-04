@@ -628,6 +628,37 @@ def refresh_market_cmd(
         )
 
 
+@app.command(name="set-admin")
+def set_admin_cmd(
+    email: str = typer.Argument(..., help="Email of the account."),
+    remove: bool = typer.Option(False, "--remove", help="Take admin away instead."),
+) -> None:
+    """Let an account list and delete other accounts on the site's /admin page."""
+    from sqlalchemy import select
+
+    from archiver.storage.models import User
+
+    settings = get_settings()
+    configure_logging(settings)
+
+    async def _run() -> None:
+        database = Database(settings.database_url)
+        try:
+            async with database.session() as session, session.begin():
+                user = await session.scalar(select(User).where(User.email == email.lower()))
+                if user is None:
+                    console.print(
+                        f"[bold red]✗[/] no account with email {email}. Sign up on the site first."
+                    )
+                    raise typer.Exit(code=1)
+                user.is_admin = not remove
+        finally:
+            await database.dispose()
+
+    asyncio.run(_run())
+    console.print(f"[green]✓[/] {email} is {'no longer' if remove else 'now'} an admin")
+
+
 @app.command(name="claim-portfolio")
 def claim_portfolio_cmd(
     email: str = typer.Argument(..., help="Email of the account that should own them."),

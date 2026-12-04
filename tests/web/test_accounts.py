@@ -81,6 +81,7 @@ async def test_signup_and_login(client: httpx.AsyncClient):
         "id": uid,
         "email": "ann@example.com",
         "name": None,
+        "is_admin": False,
     }
 
     for body in (
@@ -160,3 +161,67 @@ async def test_user_id_is_trusted_only_with_the_site_token(client: httpx.AsyncCl
     assert (await client.get("/api/hub/watchlist", headers=as_user(99999))).status_code == 401
     bad = {**SITE, "X-User-Id": "ann"}
     assert (await client.get("/api/hub/watchlist", headers=bad)).status_code == 401
+
+
+async def _make_admin(db: Database, user_id: int) -> None:
+    from archiver.storage.models import User
+
+    async with db.session() as session, session.begin():
+        (await session.get(User, user_id)).is_admin = True
+
+
+async def test_account_endpoint(client: httpx.AsyncClient):
+    uid = await _signup(client, "ann@example.com")
+    me = await client.get("/api/account", headers=as_user(uid))
+    assert me.status_code == 200
+    assert me.json()["email"] == "ann@example.com" and me.json()["is_admin"] is False
+    assert (await client.get("/api/account", headers=SITE)).status_code == 401
+    assert (await client.get("/api/account", headers={"X-User-Id": str(uid)})).status_code == 401
+
+
+async def test_admin_lists_and_deletes_users(client: httpx.AsyncClient, db: Database):
+    admin = await _signup(client, "admin@example.com")
+    bob = await _signup(client, "bob@example.com")
+    await _make_admin(db, admin)
+    await client.post("/api/hub/watchlist", headers=as_user(bob), json={"ticker": "AAPL"})
+    await client.post(
+        "/api/hub/holdings",
+        headers=as_user(bob),
+        json={"ticker": "AAPL", "shares": 1, "avg_cost": 1},
+    )
+
+    # Only admins may look or delete.
+    assert (await client.get("/api/admin/users", headers=as_user(bob))).status_code == 403
+    assert (
+        await client.delete(f"/api/admin/users/{admin}", headers=as_user(bob))
+    ).status_code == 403
+    assert (await client.get("/api/admin/users", headers=SITE)).status_code == 401
+
+    users = (await client.get("/api/admin/users", headers=as_user(admin))).json()["items"]
+    assert [u["email"] for u in users] == ["admin@example.com", "bob@example.com"]
+    assert users[0]["is_admin"] is True
+    assert (users[1]["watchlist"], users[1]["holdings"]) == (1, 1)
+    assert "password_hash" not in users[1]
+
+    # Not themselves, and a missing account is a 404.
+    assert (
+        await client.delete(f"/api/admin/users/{admin}", headers=as_user(admin))
+    ).status_code == 400
+    assert (
+        await client.delete("/api/admin/users/99999", headers=as_user(admin))
+    ).status_code == 404
+
+    assert (
+        await client.delete(f"/api/admin/users/{bob}", headers=as_user(admin))
+    ).status_code == 200
+    users = (await client.get("/api/admin/users", headers=as_user(admin))).json()["items"]
+    assert [u["email"] for u in users] == ["admin@example.com"]
+    # Bob's rows went with him, and his session no longer works.
+    from sqlalchemy import func, select
+
+    from archiver.storage.models import Holding, WatchlistItem
+
+    async with db.session() as session:
+        assert await session.scalar(select(func.count()).select_from(WatchlistItem)) == 0
+        assert await session.scalar(select(func.count()).select_from(Holding)) == 0
+    assert (await client.get("/api/hub/watchlist", headers=as_user(bob))).status_code == 401

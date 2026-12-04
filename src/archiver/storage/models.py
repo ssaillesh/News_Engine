@@ -784,6 +784,8 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
     name: Mapped[str | None] = mapped_column(String(200))
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Can list and delete accounts (/admin). Set with `archiver set-admin EMAIL`.
+    is_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(_TS, nullable=False, default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(_TS)
 

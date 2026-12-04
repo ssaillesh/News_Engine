@@ -26,12 +26,12 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from archiver.config.settings import get_settings
 from archiver.storage.db import Database
-from archiver.storage.models import User, utcnow
+from archiver.storage.models import Holding, User, WatchlistItem, utcnow
 
 # ── passwords ────────────────────────────────────────────────────────────────
 # scrypt from the standard library: memory-hard, no extra dependency.
@@ -85,6 +85,7 @@ def user_dict(user: User) -> dict[str, Any]:
         "id": user.id,
         "email": user.email,
         "name": user.name,
+        "is_admin": user.is_admin,
     }
 
 
@@ -97,6 +98,7 @@ class Viewer:
 
     trusted: bool
     user_id: int | None = None
+    is_admin: bool = False
 
 
 def build_viewer_dependency(db: Database) -> Any:
@@ -115,10 +117,11 @@ def build_viewer_dependency(db: Database) -> Any:
         except ValueError as exc:
             raise HTTPException(401, "invalid X-User-Id") from exc
         async with db.session() as session:
-            if await session.get(User, user_id) is None:
+            user = await session.get(User, user_id)
+            if user is None:
                 # A session cookie for a deleted account: make the site sign in again.
                 raise HTTPException(401, "account not found")
-        return Viewer(trusted=True, user_id=user_id)
+            return Viewer(trusted=True, user_id=user_id, is_admin=user.is_admin)
 
     return viewer
 
@@ -187,5 +190,79 @@ def build_auth_router(db: Database) -> APIRouter:
             if user is None:
                 raise HTTPException(401, "account not found")
             return user_dict(user)
+
+    return router
+
+
+def build_account_router(db: Database) -> APIRouter:
+    """The signed-in user's own account, and admin-only account management.
+
+    These go through the site's public /api proxy, so the user id they act on is
+    the one from the visitor's signed session cookie, never one they choose.
+    """
+    router = APIRouter(prefix="/api", tags=["account"])
+    viewer_dep = build_viewer_dependency(db)
+
+    def signed_in(viewer: Viewer = Depends(viewer_dep)) -> Viewer:
+        if not viewer.trusted or viewer.user_id is None:
+            raise HTTPException(401, "not signed in")
+        return viewer
+
+    def admin(viewer: Viewer = Depends(signed_in)) -> Viewer:
+        if not viewer.is_admin:
+            raise HTTPException(403, "admins only")
+        return viewer
+
+    @router.get("/account")
+    async def account(viewer: Viewer = Depends(signed_in)) -> dict[str, Any]:
+        async with db.session() as session:
+            user = await session.get(User, viewer.user_id)
+            if user is None:
+                raise HTTPException(401, "account not found")
+            return user_dict(user)
+
+    @router.get("/admin/users", dependencies=[Depends(admin)])
+    async def list_users() -> dict[str, Any]:
+        watch = (
+            select(WatchlistItem.user_id, func.count().label("n"))
+            .group_by(WatchlistItem.user_id)
+            .subquery()
+        )
+        lots = select(Holding.user_id, func.count().label("n")).group_by(Holding.user_id).subquery()
+        stmt = (
+            select(User, func.coalesce(watch.c.n, 0), func.coalesce(lots.c.n, 0))
+            .outerjoin(watch, watch.c.user_id == User.id)
+            .outerjoin(lots, lots.c.user_id == User.id)
+            .order_by(User.created_at)
+        )
+        async with db.session() as session:
+            rows = (await session.execute(stmt)).all()
+        return {
+            "items": [
+                {
+                    **user_dict(user),
+                    "created_at": user.created_at.isoformat(),
+                    "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
+                    "watchlist": watched,
+                    "holdings": held,
+                }
+                for user, watched, held in rows
+            ]
+        }
+
+    @router.delete("/admin/users/{user_id}")
+    async def delete_user(user_id: int, viewer: Viewer = Depends(admin)) -> dict[str, Any]:
+        if user_id == viewer.user_id:
+            raise HTTPException(400, "you can't delete your own account here")
+        async with db.session() as session, session.begin():
+            user = await session.get(User, user_id)
+            if user is None:
+                raise HTTPException(404, "account not found")
+            # Explicit rather than relying on ON DELETE CASCADE, which SQLite
+            # enforces only when foreign keys are switched on.
+            await session.execute(delete(WatchlistItem).where(WatchlistItem.user_id == user_id))
+            await session.execute(delete(Holding).where(Holding.user_id == user_id))
+            await session.delete(user)
+        return {"deleted": user_id}
 
     return router
