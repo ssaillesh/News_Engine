@@ -19,11 +19,11 @@ export default function Page() {
         </header>
 
         <section className="lg-card" aria-label="Sign in">
-          {/* ?next and ?error are request-time data, so the form reads them behind a boundary. */}
-          <Suspense fallback={<SignInForm next="/" error={false} />}>
+          {/* ?next, ?mode and ?error are request-time data, so the form reads them behind a boundary. */}
+          <Suspense fallback={<SignInForm next="/" error={null} mode="signin" />}>
             <SignInFromUrl />
           </Suspense>
-          <p className="lg-note">Private access. You’ll stay signed in on this device for 30 days.</p>
+          <p className="lg-note">Your watchlist and portfolio are yours alone. You’ll stay signed in on this device for 30 days.</p>
         </section>
 
         <MarketLine />

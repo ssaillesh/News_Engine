@@ -231,6 +231,27 @@
   border-color: rgb(255 255 255 / 0.35);
   border-top-color: #fff;
 }
+.lg-gap {
+  margin-bottom: 14px;
+}
+.lg-opt {
+  font-weight: 400;
+  color: var(--dim);
+}
+.lg-switch {
+  margin: 16px 0 0;
+  font-size: 13px;
+  color: var(--dim);
+  text-align: center;
+}
+.lg-switch a {
+  color: var(--amb);
+  font-weight: 600;
+  text-decoration: none;
+}
+.lg-switch a:hover {
+  text-decoration: underline;
+}
 .lg-note {
   margin: 16px 0 0;
   font-size: 12px;

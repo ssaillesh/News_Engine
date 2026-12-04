@@ -4,18 +4,19 @@ Mounted under ``/api/hub`` by :func:`archiver.web.app.create_app`. Reads serve
 stored data, so pages never wait on a provider; ``?refresh=true`` on a ticker
 fetches live first when a Finnhub key is configured.
 
-Whenever ``HUB_WRITE_TOKEN`` is set, the ``X-Hub-Token`` header is required on
-writes (watchlist, holdings) and on reads that expose positions (holdings,
-portfolio, shares held), so a public deployment can be neither edited nor
-read for its portfolio by anyone who finds the URL. Without the token those
-reads degrade (no totals, no held tickers) rather than fail, except the
-holdings and portfolio endpoints themselves, which return 401.
+Watchlists and holdings belong to an account (see :mod:`archiver.web.auth`):
+every read and write acts on the requesting user's own rows only. Whenever
+``HUB_WRITE_TOKEN`` is set, the ``X-Hub-Token`` header is required on writes and
+on reads that expose positions or a watchlist, so a public deployment can be
+neither edited nor read for anyone's portfolio by someone who finds the URL.
+Without the token those reads degrade (not watched, no held tickers) rather
+than fail, except the watchlist, holdings and portfolio endpoints themselves,
+which return 401.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hmac
 import re
 import time
 from collections.abc import Callable
@@ -23,10 +24,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import Path as ApiPath
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import Float, cast, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from archiver.clients.exceptions import ClientError
@@ -60,6 +62,7 @@ from archiver.storage.models import (
     StockMention,
     WatchlistItem,
 )
+from archiver.web.auth import Viewer, build_viewer_dependency
 
 RANGES = {"1m": 31, "3m": 92, "6m": 183, "ytd": None, "1y": 366, "5y": 1830, "max": None}
 MAX_TICKERS = 100
@@ -187,13 +190,33 @@ def build_hub_router(db: Database, to_item: Callable[[Status], dict[str, Any]]) 
     router = APIRouter(prefix="/api/hub", tags=["hub"])
     settings = get_settings()
 
-    def authorized(x_hub_token: str | None = Header(None)) -> bool:
-        expected = get_settings().hub_write_token
-        return not expected or hmac.compare_digest(x_hub_token or "", expected)
+    viewer_dep = build_viewer_dependency(db)
 
-    def require_token(ok: bool = Depends(authorized)) -> None:
-        if not ok:
+    def require_viewer(viewer: Viewer = Depends(viewer_dep)) -> Viewer:
+        if not viewer.trusted:
             raise HTTPException(401, "missing or invalid X-Hub-Token")
+        return viewer
+
+    def owned(model: type[WatchlistItem] | type[Holding], viewer: Viewer) -> Any:
+        """Rows belonging to the viewer: their account's, or the single-user ones."""
+        if viewer.user_id is None:
+            return model.user_id.is_(None)
+        return model.user_id == viewer.user_id
+
+    async def _watch_item(
+        session: AsyncSession, viewer: Viewer, ticker: str
+    ) -> WatchlistItem | None:
+        return await session.scalar(
+            select(WatchlistItem).where(
+                owned(WatchlistItem, viewer), WatchlistItem.ticker == ticker
+            )
+        )
+
+    async def _own_holding(session: AsyncSession, viewer: Viewer, holding_id: int) -> Holding:
+        row = await session.get(Holding, holding_id)
+        if row is None or row.user_id != viewer.user_id:
+            raise HTTPException(404, "holding not found")
+        return row
 
     def _ticker(raw: str) -> str:
         try:
@@ -432,16 +455,23 @@ def build_hub_router(db: Database, to_item: Callable[[Status], dict[str, Any]]) 
 
     @router.get("/securities/{ticker}")
     async def security(
-        ticker: str, refresh: bool = False, ok: bool = Depends(authorized)
+        ticker: str, refresh: bool = False, viewer: Viewer = Depends(viewer_dep)
     ) -> dict[str, Any]:
         symbol = _ticker(ticker)
+        ok = viewer.trusted
         if refresh:
             await _live_refresh(symbol)
         async with db.session() as session:
             sec = await session.get(Security, symbol)
-            watched = await session.get(WatchlistItem, symbol) is not None
-            held = await session.scalar(
-                select(func.coalesce(func.sum(Holding.shares), 0)).where(Holding.ticker == symbol)
+            watched = ok and await _watch_item(session, viewer, symbol) is not None
+            held = (
+                await session.scalar(
+                    select(func.coalesce(func.sum(Holding.shares), 0)).where(
+                        owned(Holding, viewer), Holding.ticker == symbol
+                    )
+                )
+                if ok
+                else None
             )
         # First visit, or a universe row that was listed but never priced
         # (any non-core symbol until someone opens it): fill it in now.
@@ -783,9 +813,13 @@ def build_hub_router(db: Database, to_item: Callable[[Status], dict[str, Any]]) 
 
     # ── watchlist ────────────────────────────────────────────────────────────
     @router.get("/watchlist")
-    async def watchlist() -> dict[str, Any]:
+    async def watchlist(viewer: Viewer = Depends(require_viewer)) -> dict[str, Any]:
         async with db.session() as session:
-            result = await session.scalars(select(WatchlistItem).order_by(WatchlistItem.ticker))
+            result = await session.scalars(
+                select(WatchlistItem)
+                .where(owned(WatchlistItem, viewer))
+                .order_by(WatchlistItem.ticker)
+            )
             items = result.all()
         secs = await _securities([i.ticker for i in items])
         return {
@@ -799,66 +833,72 @@ def build_hub_router(db: Database, to_item: Callable[[Status], dict[str, Any]]) 
             ]
         }
 
-    @router.post("/watchlist", status_code=201, dependencies=[Depends(require_token)])
-    async def watch(body: WatchIn) -> dict[str, Any]:
+    @router.post("/watchlist", status_code=201)
+    async def watch(body: WatchIn, viewer: Viewer = Depends(require_viewer)) -> dict[str, Any]:
         async with db.session() as session, session.begin():
-            item = await session.get(WatchlistItem, body.ticker)
+            item = await _watch_item(session, viewer, body.ticker)
             if item is None:
-                session.add(WatchlistItem(ticker=body.ticker, note=body.note))
+                session.add(
+                    WatchlistItem(user_id=viewer.user_id, ticker=body.ticker, note=body.note)
+                )
             elif body.note is not None:
                 item.note = body.note
         await _live_refresh(body.ticker, prices=True)
         return {"ticker": body.ticker, "watched": True}
 
-    @router.delete("/watchlist/{ticker}", dependencies=[Depends(require_token)])
-    async def unwatch(ticker: str) -> dict[str, Any]:
+    @router.delete("/watchlist/{ticker}")
+    async def unwatch(ticker: str, viewer: Viewer = Depends(require_viewer)) -> dict[str, Any]:
         symbol = _ticker(ticker)
         async with db.session() as session, session.begin():
-            item = await session.get(WatchlistItem, symbol)
+            item = await _watch_item(session, viewer, symbol)
             if item is None:
                 raise HTTPException(404, f"{symbol} is not on the watchlist")
             await session.delete(item)
         return {"ticker": symbol, "watched": False}
 
     # ── holdings & portfolio ─────────────────────────────────────────────────
-    @router.get("/holdings", dependencies=[Depends(require_token)])
-    async def holdings() -> dict[str, Any]:
+    @router.get("/holdings")
+    async def holdings(viewer: Viewer = Depends(require_viewer)) -> dict[str, Any]:
         async with db.session() as session:
-            rows = await session.scalars(select(Holding).order_by(Holding.ticker, Holding.id))
+            rows = await session.scalars(
+                select(Holding).where(owned(Holding, viewer)).order_by(Holding.ticker, Holding.id)
+            )
             return {"items": [_holding_dict(h) for h in rows.all()]}
 
-    @router.post("/holdings", status_code=201, dependencies=[Depends(require_token)])
-    async def add_holding(body: HoldingIn) -> dict[str, Any]:
+    @router.post("/holdings", status_code=201)
+    async def add_holding(
+        body: HoldingIn, viewer: Viewer = Depends(require_viewer)
+    ) -> dict[str, Any]:
         async with db.session() as session, session.begin():
-            row = Holding(**body.model_dump())
+            row = Holding(**body.model_dump(), user_id=viewer.user_id)
             session.add(row)
             await session.flush()
             out = _holding_dict(row)
         await _live_refresh(body.ticker, prices=True)
         return out
 
-    @router.patch("/holdings/{holding_id}", dependencies=[Depends(require_token)])
-    async def edit_holding(holding_id: int, body: HoldingPatch) -> dict[str, Any]:
+    @router.patch("/holdings/{holding_id}")
+    async def edit_holding(
+        holding_id: int, body: HoldingPatch, viewer: Viewer = Depends(require_viewer)
+    ) -> dict[str, Any]:
         async with db.session() as session, session.begin():
-            row = await session.get(Holding, holding_id)
-            if row is None:
-                raise HTTPException(404, "holding not found")
+            row = await _own_holding(session, viewer, holding_id)
             for key, value in body.model_dump(exclude_unset=True).items():
                 setattr(row, key, value)
             return _holding_dict(row)
 
-    @router.delete("/holdings/{holding_id}", dependencies=[Depends(require_token)])
-    async def delete_holding(holding_id: int) -> dict[str, Any]:
+    @router.delete("/holdings/{holding_id}")
+    async def delete_holding(
+        holding_id: int, viewer: Viewer = Depends(require_viewer)
+    ) -> dict[str, Any]:
         async with db.session() as session, session.begin():
-            row = await session.get(Holding, holding_id)
-            if row is None:
-                raise HTTPException(404, "holding not found")
+            row = await _own_holding(session, viewer, holding_id)
             await session.delete(row)
         return {"deleted": holding_id}
 
-    async def _portfolio() -> dict[str, Any]:
+    async def _portfolio(viewer: Viewer) -> dict[str, Any]:
         async with db.session() as session:
-            lots = (await session.scalars(select(Holding))).all()
+            lots = (await session.scalars(select(Holding).where(owned(Holding, viewer)))).all()
         secs = await _securities(sorted({h.ticker for h in lots}))
         quotes: dict[str, dict[str, Any]] = {
             t: {
@@ -898,19 +938,34 @@ def build_hub_router(db: Database, to_item: Callable[[Status], dict[str, Any]]) 
                 out[ccy] = value
         return out
 
-    @router.get("/portfolio", dependencies=[Depends(require_token)])
-    async def portfolio() -> dict[str, Any]:
-        return await _portfolio()
+    @router.get("/portfolio")
+    async def portfolio(viewer: Viewer = Depends(require_viewer)) -> dict[str, Any]:
+        return await _portfolio(viewer)
 
     # ── dashboard ────────────────────────────────────────────────────────────
     @router.get("/dashboard")
     async def dashboard(
-        days: int = Query(7, ge=1, le=90), ok: bool = Depends(authorized)
+        days: int = Query(7, ge=1, le=90), viewer: Viewer = Depends(viewer_dep)
     ) -> dict[str, Any]:
         """Home page in one call: watchlist movers, portfolio totals, top news."""
-        async with db.session() as session:
-            watched = (await session.scalars(select(WatchlistItem.ticker))).all()
-            held = (await session.scalars(select(Holding.ticker).distinct())).all() if ok else []
+        watched: list[str] = []
+        held: list[str] = []
+        if viewer.trusted:
+            async with db.session() as session:
+                watched = list(
+                    (
+                        await session.scalars(
+                            select(WatchlistItem.ticker).where(owned(WatchlistItem, viewer))
+                        )
+                    ).all()
+                )
+                held = list(
+                    (
+                        await session.scalars(
+                            select(Holding.ticker).where(owned(Holding, viewer)).distinct()
+                        )
+                    ).all()
+                )
         tickers = sorted({*watched, *held})
         secs = await _securities(tickers)
         movers = sorted(
@@ -932,22 +987,32 @@ def build_hub_router(db: Database, to_item: Callable[[Status], dict[str, Any]]) 
         return {
             "tickers": tickers,
             "movers": movers[:10],
-            "portfolio": (await _portfolio())["totals"] if held else None,
+            "portfolio": (await _portfolio(viewer))["totals"] if held else None,
             "top_news": top_news,
         }
 
     # Kept for the frontend's sake: "is this ticker tracked at all?"
     @router.get("/tracked")
-    async def tracked(ok: bool = Depends(authorized)) -> dict[str, Any]:
+    async def tracked(viewer: Viewer = Depends(viewer_dep)) -> dict[str, Any]:
+        if not viewer.trusted:
+            return {"watchlist": [], "holdings": []}
         async with db.session() as session:
-            watched = set((await session.scalars(select(WatchlistItem.ticker))).all())
-            held = set(
+            watched = set(
                 (
                     await session.scalars(
-                        select(Holding.ticker).where(Holding.shares > 0).distinct()
+                        select(WatchlistItem.ticker).where(owned(WatchlistItem, viewer))
                     )
                 ).all()
             )
-        return {"watchlist": sorted(watched), "holdings": sorted(held) if ok else []}
+            held = set(
+                (
+                    await session.scalars(
+                        select(Holding.ticker)
+                        .where(owned(Holding, viewer), Holding.shares > 0)
+                        .distinct()
+                    )
+                ).all()
+            )
+        return {"watchlist": sorted(watched), "holdings": sorted(held)}
 
     return router

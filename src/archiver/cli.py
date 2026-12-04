@@ -628,14 +628,75 @@ def refresh_market_cmd(
         )
 
 
+@app.command(name="claim-portfolio")
+def claim_portfolio_cmd(
+    email: str = typer.Argument(..., help="Email of the account that should own them."),
+) -> None:
+    """Give the single-user watchlist and holdings to an account.
+
+    Rows from before sign-in accounts existed belong to nobody, and no signed-in
+    user sees them. Sign up on the site first, then run this once with your email.
+    Tickers already on that account's watchlist are kept as they are.
+    """
+    from sqlalchemy import delete, func, select, update
+
+    from archiver.storage.models import Holding, User, WatchlistItem
+
+    settings = get_settings()
+    configure_logging(settings)
+
+    async def _run() -> tuple[int, int]:
+        database = Database(settings.database_url)
+        try:
+            async with database.session() as session, session.begin():
+                user = await session.scalar(select(User).where(User.email == email.lower()))
+                if user is None:
+                    console.print(
+                        f"[bold red]✗[/] no account with email {email}. Sign up on the site first."
+                    )
+                    raise typer.Exit(code=1)
+                theirs = select(WatchlistItem.ticker).where(WatchlistItem.user_id == user.id)
+                # A ticker they already watch would break (user_id, ticker) uniqueness.
+                await session.execute(
+                    delete(WatchlistItem).where(
+                        WatchlistItem.user_id.is_(None), WatchlistItem.ticker.in_(theirs)
+                    )
+                )
+                unowned_watch = WatchlistItem.user_id.is_(None)
+                unowned_lots = Holding.user_id.is_(None)
+                watched = await session.scalar(
+                    select(func.count()).select_from(WatchlistItem).where(unowned_watch)
+                )
+                held = await session.scalar(
+                    select(func.count()).select_from(Holding).where(unowned_lots)
+                )
+                await session.execute(
+                    update(WatchlistItem).where(unowned_watch).values(user_id=user.id)
+                )
+                await session.execute(update(Holding).where(unowned_lots).values(user_id=user.id))
+                return watched or 0, held or 0
+        finally:
+            await database.dispose()
+
+    watched, held = asyncio.run(_run())
+    console.print(
+        f"[green]✓[/] gave {watched} watchlist item(s) and {held} holding lot(s) to {email}"
+    )
+
+
 @app.command(name="watch")
 def watch_cmd(
     tickers: list[str] = typer.Argument(..., help="Tickers to add, e.g. AAPL MSFT."),
     remove: bool = typer.Option(False, "--remove", help="Remove them instead."),
+    email: str = typer.Option(
+        None, "--email", help="The account whose watchlist to change (default: single-user)."
+    ),
 ) -> None:
     """Add tickers to (or remove them from) the investment hub watchlist."""
+    from sqlalchemy import select
+
     from archiver.hub.service import normalize_ticker
-    from archiver.storage.models import WatchlistItem
+    from archiver.storage.models import User, WatchlistItem
 
     settings = get_settings()
     configure_logging(settings)
@@ -650,12 +711,26 @@ def watch_cmd(
         try:
             await database.create_all()  # dev convenience; production uses `alembic upgrade head`
             async with database.session() as session, session.begin():
+                user_id = None
+                if email:
+                    user = await session.scalar(select(User).where(User.email == email.lower()))
+                    if user is None:
+                        console.print(f"[bold red]✗[/] no account with email {email}")
+                        raise typer.Exit(code=1)
+                    user_id = user.id
+                mine = (
+                    WatchlistItem.user_id.is_(None)
+                    if user_id is None
+                    else WatchlistItem.user_id == user_id
+                )
                 for symbol in symbols:
-                    item = await session.get(WatchlistItem, symbol)
+                    item = await session.scalar(
+                        select(WatchlistItem).where(mine, WatchlistItem.ticker == symbol)
+                    )
                     if remove and item is not None:
                         await session.delete(item)
                     elif not remove and item is None:
-                        session.add(WatchlistItem(ticker=symbol))
+                        session.add(WatchlistItem(user_id=user_id, ticker=symbol))
         finally:
             await database.dispose()
 

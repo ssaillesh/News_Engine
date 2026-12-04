@@ -72,8 +72,9 @@ select = ["E", "F", "I", "UP", "B", "SIM", "C4", "PTH"]
 "src/archiver/briefings/local.py" = ["E501"]
 
 [tool.ruff.lint.flake8-bugbear]
-# Typer's option/argument declarations are the idiomatic way to set CLI defaults.
-extend-immutable-calls = ["typer.Option", "typer.Argument"]
+# Typer's option/argument declarations are the idiomatic way to set CLI defaults,
+# and FastAPI's Depends the idiomatic way to declare a route's dependencies.
+extend-immutable-calls = ["typer.Option", "typer.Argument", "fastapi.Depends"]
 
 [tool.mypy]
 python_version = "3.12"

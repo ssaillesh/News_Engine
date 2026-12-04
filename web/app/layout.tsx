@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Archivo, IBM_Plex_Mono } from "next/font/google";
 import { Shell } from "@/components/Shell";
+import { authEnabled } from "@/lib/session";
 import "./globals.css";
 
 const archivo = Archivo({ variable: "--font-archivo", subsets: ["latin"], weight: ["400", "500", "600", "700"] });
@@ -30,7 +31,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       </head>
       <body>
         {/* Server config, known at build time: show "Logout" only when the gate is on. */}
-        <Shell signOut={Boolean(process.env.SITE_PASSWORD)}>{children}</Shell>
+        <Shell signOut={authEnabled()}>{children}</Shell>
       </body>
     </html>
   );

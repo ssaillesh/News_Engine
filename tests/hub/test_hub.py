@@ -355,13 +355,14 @@ async def test_position_reads_require_token(client: httpx.AsyncClient):
 
     assert (await client.get("/api/hub/holdings")).status_code == 401
     assert (await client.get("/api/hub/portfolio")).status_code == 401
+    assert (await client.get("/api/hub/watchlist")).status_code == 401
     assert (await client.get("/api/hub/holdings", headers=AUTH)).status_code == 200
 
-    sec = (await client.get("/api/hub/securities/AAPL")).json()
-    assert sec["shares_held"] is None
+    sec = (await client.get("/api/hub/securities/MSFT")).json()
+    assert sec["shares_held"] is None and sec["watched"] is False
     dash = (await client.get("/api/hub/dashboard")).json()
-    assert dash["tickers"] == ["MSFT"] and dash["portfolio"] is None
-    assert (await client.get("/api/hub/tracked")).json() == {"watchlist": ["MSFT"], "holdings": []}
+    assert dash["tickers"] == [] and dash["portfolio"] is None
+    assert (await client.get("/api/hub/tracked")).json() == {"watchlist": [], "holdings": []}
 
     dash = (await client.get("/api/hub/dashboard", headers=AUTH)).json()
     assert dash["tickers"] == ["AAPL", "MSFT"] and dash["portfolio"] is not None

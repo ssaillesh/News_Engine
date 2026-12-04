@@ -1,16 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE, safeEqual, sessionToken } from "@/lib/session";
+import { SESSION_COOKIE, authEnabled, readSession } from "@/lib/session";
 
-/** Gate the whole site behind SITE_PASSWORD when it is set. */
+/** Gate the whole site behind a signed-in account when AUTH_SECRET is set. */
 export async function proxy(req: NextRequest) {
-  const password = process.env.SITE_PASSWORD;
-  if (!password) return NextResponse.next();
+  if (!authEnabled()) return NextResponse.next();
 
   const { pathname, search } = req.nextUrl;
   if (pathname === "/login" || pathname.startsWith("/auth/")) return NextResponse.next();
 
-  const cookie = req.cookies.get(SESSION_COOKIE)?.value ?? "";
-  if (safeEqual(cookie, await sessionToken(password))) return NextResponse.next();
+  if ((await readSession(req.cookies.get(SESSION_COOKIE)?.value)) !== null) return NextResponse.next();
 
   if (pathname.startsWith("/api/")) {
     return NextResponse.json({ detail: "Sign in required." }, { status: 401 });

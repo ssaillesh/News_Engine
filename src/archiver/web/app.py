@@ -51,6 +51,7 @@ from archiver.storage.models import (
     StatusTopic,
     StockMention,
 )
+from archiver.web.auth import build_auth_router
 from archiver.web.hub import build_hub_router
 from archiver.web.page import INDEX_HTML
 
@@ -320,8 +321,9 @@ def create_app(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["Content-Type", "X-Hub-Token"],
+        allow_headers=["Content-Type", "X-Hub-Token", "X-User-Id"],
     )
+    app.include_router(build_auth_router(db))
     app.include_router(build_hub_router(db, _to_item))
     briefer = briefer or BriefingGenerator(
         model=settings.analysis_model, effort=settings.analysis_effort

@@ -772,22 +772,57 @@ class PriceBar(Base):
     volume: Mapped[int | None] = mapped_column(BigInteger)
 
 
+class User(Base):
+    """A person who signs in to the site. Each owns their own watchlist and holdings.
+
+    Signs in with email + password. ``email`` is stored lowercased.
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
+    name: Mapped[str | None] = mapped_column(String(200))
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(_TS, nullable=False, default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(_TS)
+
+
 class WatchlistItem(Base):
-    """A ticker the user follows."""
+    """A ticker a user follows.
+
+    ``user_id`` is NULL for the single-user (local, no sign-in) watchlist and for
+    rows from before accounts existed, until ``archiver claim-portfolio`` assigns them.
+    """
 
     __tablename__ = "watchlist"
 
-    ticker: Mapped[str] = mapped_column(String(16), primary_key=True)
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    user_id: Mapped[int | None] = mapped_column(
+        BigIntPK, ForeignKey("users.id", ondelete="CASCADE")
+    )
+    ticker: Mapped[str] = mapped_column(String(16), nullable=False)
     note: Mapped[str | None] = mapped_column(Text)
     added_at: Mapped[datetime] = mapped_column(_TS, nullable=False, default=utcnow)
 
+    __table_args__ = (
+        UniqueConstraint("user_id", "ticker", name="uq_watchlist_user_ticker"),
+        Index("ix_watchlist_ticker", "ticker"),
+    )
+
 
 class Holding(Base):
-    """One lot of a position. Several lots of a ticker roll up in the portfolio."""
+    """One lot of a position. Several lots of a ticker roll up in the portfolio.
+
+    ``user_id`` follows the same rule as :class:`WatchlistItem`.
+    """
 
     __tablename__ = "holdings"
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    user_id: Mapped[int | None] = mapped_column(
+        BigIntPK, ForeignKey("users.id", ondelete="CASCADE")
+    )
     ticker: Mapped[str] = mapped_column(String(16), nullable=False)
     shares: Mapped[float] = mapped_column(Double, nullable=False)
     avg_cost: Mapped[float] = mapped_column(Double, nullable=False)  # per share
@@ -795,4 +830,7 @@ class Holding(Base):
     note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(_TS, nullable=False, default=utcnow)
 
-    __table_args__ = (Index("ix_holdings_ticker", "ticker"),)
+    __table_args__ = (
+        Index("ix_holdings_ticker", "ticker"),
+        Index("ix_holdings_user_id", "user_id"),
+    )

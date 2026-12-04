@@ -45,6 +45,7 @@ _ADDED_LATER = frozenset(
         "price_bars",  # 0008_investment_hub
         "watchlist",  # 0008_investment_hub
         "holdings",  # 0008_investment_hub
+        "users",  # 0010_users
     }
 )
 
