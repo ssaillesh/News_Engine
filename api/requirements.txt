@@ -13,6 +13,8 @@ httpx>=0.27
 sqlalchemy[asyncio]>=2.0.30
 aiosqlite>=0.20
 fastapi>=0.110
+# FastAPI 0.165.x breaks on opentelemetry-api 1.46.0 (TypeError on every request).
+opentelemetry-api<1.46
 
 # PostgreSQL driver for Neon/Supabase (async engine uses postgresql+psycopg://)
 psycopg[binary]>=3.1

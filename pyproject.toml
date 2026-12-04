@@ -29,6 +29,10 @@ briefing = [
 web = [
   "fastapi>=0.110",
   "uvicorn[standard]>=0.29",
+  # FastAPI 0.165.x passes get_logger() arguments positionally that
+  # opentelemetry-api 1.46.0 made keyword-only: every request then fails with
+  # a TypeError. Lift once a FastAPI release calls it by keyword.
+  "opentelemetry-api<1.46",
 ]
 # FinBERT sentiment scoring. Kept optional: it pulls in torch (~500 MB), which
 # the ingest and web paths do not need.
